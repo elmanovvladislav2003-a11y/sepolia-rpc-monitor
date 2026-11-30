@@ -1,0 +1,20 @@
+name: Qwen2.5 Coder Local
+version: 1.0.0
+schema: v1
+models:
+  - name: Qwen2.5 Coder 7B
+    provider: ollama
+    model: qwen2.5-coder:7b
+    apiBase: http://127.0.0.1:11434
+    roles: [chat]
+    defaultCompletionOptions:
+      contextLength: 2048
+      maxTokens: 512
+  - name: Qwen2.5 Coder 1.5B
+    provider: ollama
+    model: qwen2.5-coder:1.5b
+    apiBase: http://127.0.0.1:11434
+    roles: [chat, edit, apply, autocomplete]
+    defaultCompletionOptions:
+      contextLength: 2048
+      maxTokens: 1024

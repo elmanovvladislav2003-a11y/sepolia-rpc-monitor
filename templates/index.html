@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мониторинг RPC · Sepolia</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui,sans-serif; background: #0c121a; color: #e7eef8; --muted: #9baec2; --line: #253549; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { width: min(1080px, calc(100% - 32px)); margin: 0 auto; padding: 50px 0; }
+  header { margin-bottom: 26px; border-bottom: 1px solid var(--line); padding-bottom: 24px; }
+  .network { color: #77e3ba; font-size: .85rem; letter-spacing: .05em; }
+  h1 { font-size: clamp(1.9rem,5vw,3.1rem); margin: 8px 0; letter-spacing: -.04em; }
+  h2 { font-size: 1.15rem; margin: 0 0 12px; }
+  p { color: var(--muted); margin: 8px 0; }
+  section { padding: 20px; background: #111c29; border: 1px solid var(--line); border-radius: 14px; margin-top: 16px; }
+  .table-scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 13px 10px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-size: .83rem; font-weight: 500; }
+  tbody tr:last-child td { border-bottom: 0; }
+  .ok { color: #77e3ba; }
+  .error { color: #ff9b9e; }
+  #legend { display: flex; flex-wrap: wrap; gap: 12px 20px; color: var(--muted); font-size: .88rem; }
+  #legend span::before { content: ''; display: inline-block; background: var(--series); width: .65em; height: .65em; border-radius: 50%; margin-right: .5em; }
+  canvas { display: block; width: 100%; height: 265px; margin-top: 12px; }
+  #status { font-size: .875rem; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="network">Ethereum Sepolia · Chain ID 11155111</div>
+    <h1>Мониторинг RPC</h1>
+    <p>Проверка узлов каждые 10 секунд · Метрики за последний час</p>
+  </header>
+  <section>
+    <h2>Узлы сети</h2>
+    <div class="table-scroll">
+      <table>
+        <thead><tr><th scope="col">Узел</th><th scope="col">Статус</th><th scope="col">Средняя</th><th scope="col">P95</th><th scope="col">Успешность</th><th scope="col">Последний блок</th><th scope="col">Отставание</th></tr></thead>
+        <tbody id="rows"><tr><td colspan="7">Загрузка…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+  <section>
+    <h2>Задержка во времени</h2>
+    <div id="legend"></div>
+    <canvas id="chart" role="img" aria-label="Задержка ответов RPC в миллисекундах за последний час"></canvas>
+  </section>
+  <p id="status" role="status">Подключение к серверу…</p>
+</main>
+<script>
+  const rows = document.querySelector('#rows');
+  const legend = document.querySelector('#legend');
+  const chart = document.querySelector('#chart');
+  const status = document.querySelector('#status');
+  const colors = ['#77e3ba', '#83b6ff', '#ffbe7f', '#d7a3ff'];
+  const number = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 1});
+  const clock = new Intl.DateTimeFormat('ru-RU', {hour: '2-digit', minute: '2-digit'});
+  const format = (value, unit = '') => value === null ? '—' : number.format(value) + unit;
+  let data;
+
+  function draw() {
+    const width = chart.clientWidth;
+    const height = chart.clientHeight;
+    const ratio = window.devicePixelRatio || 1;
+    chart.width = Math.round(width * ratio);
+    chart.height = Math.round(height * ratio);
+    const ctx = chart.getContext('2d');
+    ctx.scale(ratio, ratio);
+    ctx.font = '12px system-ui';
+    ctx.fillStyle = '#9baec2';
+    const series = data?.endpoints ?? [];
+    const points = series.flatMap(item => item.history).filter(point => point.latency_ms !== null);
+    if (!points.length) {
+      ctx.fillText('Ожидание успешных измерений…', 8, 32);
+      return;
+    }
+    const end = Date.now();
+    const start = end - data.window_minutes * 60000;
+    const top = 15, left = 62, right = width - 18, bottom = height - 29;
+    const max = Math.max(100, Math.ceil(Math.max(...points.map(point => point.latency_ms)) / 100) * 100);
+    const x = time => left + (time - start) / (end - start) * (right - left);
+    const y = latency => bottom - latency / max * (bottom - top);
+    ctx.strokeStyle = '#253549';
+    for (let step = 0; step <= 4; step++) {
+      const value = step * max / 4;
+      ctx.beginPath();
+      ctx.moveTo(left, y(value));
+      ctx.lineTo(right, y(value));
+      ctx.stroke();
+      ctx.fillText(format(value, ' мс'), 0, y(value) + 4);
+    }
+    ctx.textAlign = 'center';
+    for (let step = 0; step <= (width < 450 ? 2 : 4); step++) {
+      const intervals = width < 450 ? 2 : 4;
+      const time = start + step * (end - start) / intervals;
+      ctx.fillText(clock.format(time), Math.min(right - 6, x(time)), height - 6);
+    }
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, top - 4, right - left + 4, bottom - top + 7);
+    ctx.clip();
+    series.forEach((item, index) => {
+      ctx.strokeStyle = ctx.fillStyle = colors[index % colors.length];
+      ctx.lineWidth = 2;
+      let previous = null;
+      item.history.forEach(point => {
+        const time = Date.parse(point.timestamp);
+        if (point.latency_ms === null) {
+          previous = null;
+          return;
+        }
+        const px = x(time), py = y(point.latency_ms);
+        if (previous && time - previous.time < 25000) {
+          ctx.beginPath();
+          ctx.moveTo(previous.x, previous.y);
+          ctx.lineTo(px, py);
+          ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+        previous = {x: px, y: py, time};
+      });
+    });
+    ctx.restore();
+  }
+
+  async function refresh() {
+    try {
+      const response = await fetch('/stats', {cache: 'no-store', signal: AbortSignal.timeout(4000)});
+      if (!response.ok) throw new Error(response.status);
+      data = await response.json();
+      rows.replaceChildren();
+      legend.replaceChildren();
+      data.endpoints.forEach((item, index) => {
+        const row = rows.insertRow();
+        const values = [
+          item.endpoint, item.online === null ? 'Ожидание' : item.online ? 'Доступен' : 'Ошибка',
+          format(item.avg_latency_ms, ' мс'), format(item.p95_latency_ms, ' мс'),
+          format(item.success_rate, '%'), format(item.block_number), format(item.block_lag)
+        ];
+        values.forEach((value, column) => {
+          const cell = row.insertCell();
+          cell.textContent = value;
+          if (column === 1 && item.online !== null) cell.className = item.online ? 'ok' : 'error';
+        });
+        const label = document.createElement('span');
+        label.style.setProperty('--series', colors[index % colors.length]);
+        label.textContent = item.endpoint;
+        legend.append(label);
+      });
+      draw();
+      status.className = '';
+      status.textContent = 'Обновлено в ' + new Date().toLocaleTimeString('ru-RU') + ' · Автообновление каждые 5 секунд';
+    } catch {
+      status.className = 'error';
+      status.textContent = 'Не удалось обновить данные. Повторная попытка через 5 секунд.';
+    } finally {
+      setTimeout(refresh, 5000);
+    }
+  }
+
+  new ResizeObserver(draw).observe(chart);
+  refresh();
+</script>
+</body>
+</html>
